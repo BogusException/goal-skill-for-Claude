@@ -76,7 +76,7 @@ This skill replicates ChatGPT's Goal mode as closely as Claude Code's architectu
 
 **This skill:** Explicit, configurable, documented limits:
 - 100 continuations per goal (configurable: `goals.max_continuations`)
-- Token budget (configurable: `goals.max_goal_token_budget`, default 200,000)
+- Token budget (configurable: `goals.max_goal_token_budget`, no default limit)
 - Stall guard: 3 identical consecutive assistant turns trigger automatic pause
 
 All three pause the goal rather than silently stopping it. Run `/goal resume` to continue past a limit if you have a reason to.
