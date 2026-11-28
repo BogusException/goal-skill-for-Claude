@@ -14,9 +14,12 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 import urllib.request
+
+VERSION = "1.4.1"
 
 MAX_OBJECTIVE_CHARS = 4000
 STALL_LIMIT = 3
@@ -26,6 +29,17 @@ SLASH_BARE_COMMANDS = ("pause", "resume", "clear", "status", "log", "history", "
 USAGE_FIELDS = ("input", "output", "cache_creation", "cache_read")
 
 PRICE_CACHE_STALE_DAYS = 30
+PRICE_FETCH_TIMEOUT = 15
+REQUIREMENT_CHECK_TIMEOUT = 60
+REQUIREMENT_RESULT_MAX = 500
+REQUIREMENT_EXCEPTION_MAX = 200
+LOG_NOTE_MAX = 200
+VERIFY_RESULT_LINE_MAX = 100
+HISTORY_LIMIT = 20
+STATUS_RECENT_TURNS = 5
+LOG_OBJ_SHORT = 80
+HISTORY_OBJ_SHORT = 45
+FAILURE_FIRST_LINE_MAX = 80
 
 # Bundled fallback prices ($/1M tokens). Used when all network sources fail.
 # Update this table and BUNDLED_PRICES_DATE with each skill release.
@@ -48,13 +62,14 @@ DEFAULT_CONFIG = {
         "max_goal_token_budget": None,
         "max_continuations": DEFAULT_MAX_CONTINUATIONS,
         "max_cost_usd": None,
+        "requirement_check_timeout": REQUIREMENT_CHECK_TIMEOUT,
     },
 }
 
 
 def project_dir():
     env = os.environ.get("CLAUDE_PROJECT_DIR")
-    return pathlib.Path(env) if env else pathlib.Path(__file__).resolve().parents[3]
+    return pathlib.Path(env).resolve() if env else pathlib.Path.cwd().resolve()
 
 
 def claude_home():
@@ -135,6 +150,7 @@ def new_state(objective, at):
         "usage": empty_usage(),
         "by_model": {},
         "turns": [],
+        "requirements": [],
     }
 
 
@@ -338,7 +354,7 @@ def fetch_and_save_prices(silent=False):
     errors = []
     for src in _PRICE_SOURCES:
         try:
-            with urllib.request.urlopen(src["url"], timeout=15) as resp:
+            with urllib.request.urlopen(src["url"], timeout=PRICE_FETCH_TIMEOUT) as resp:
                 raw = json.loads(resp.read().decode("utf-8"))
             models = src["parse"](raw)
             if not models:
@@ -441,11 +457,26 @@ def render_status(state, at, cost=None):
 
 
 def script_command(session):
-    return f".venv/bin/python .claude/skills/goal/goal.py --session {session}"
+    import shlex
+    python = shlex.quote(sys.executable)
+    script = shlex.quote(str(pathlib.Path(__file__).resolve()))
+    session = shlex.quote(check_session(session))
+    return f"{python} {script} --session {session}"
 
 
 def build_work_prompt(state, session, at):
     command = script_command(session)
+    has_reqs = bool(state.get("requirements"))
+    if has_reqs:
+        verify_rule = f"4. Run verification before completing: {command} verify\n   Fix any failures. Do not call complete while verify reports failures.\n"
+        complete_rule_num = 5
+        pause_rule_num = 6
+        nosummary_rule_num = 7
+    else:
+        verify_rule = ""
+        complete_rule_num = 4
+        pause_rule_num = 5
+        nosummary_rule_num = 6
     return f"""Goal mode is active. Work toward the objective below.
 
 <goal_objective>
@@ -460,11 +491,11 @@ Rules:
 1. Log this turn first (single Bash command): {command} log-entry --note "<one sentence: what you will do this turn>"
 2. Do the next concrete step now. Use tools. Do not ask the user to confirm the plan.
 3. Before you call the goal done, audit it. List each requirement in the objective. Check each one against real evidence: run the tests, read the files, run the command. Do not rely on effort or memory.
-4. If every requirement is met, run: {command} complete --evidence "<what you checked and the result>"
+{verify_rule}{complete_rule_num}. If every requirement is met, run: {command} complete --evidence "<what you checked and the result>"
    Then give the user a short final report.
-5. If you need a decision or input from the user, or you are blocked, run: {command} pause --reason "<the exact question or blocker>"
+{pause_rule_num}. If you need a decision or input from the user, or you are blocked, run: {command} pause --reason "<the exact question or blocker>"
    Then stop and ask. A turn that ends while the goal is active continues automatically, so do not end a turn with a question without pausing first.
-6. Do not stop to summarize progress. Keep working."""
+{nosummary_rule_num}. Do not stop to summarize progress. Keep working."""
 
 
 def build_wrapup_prompt(state):
@@ -556,7 +587,7 @@ def run_view(session):
         if turns:
             print()
             print("Recent activity:")
-            for entry in turns[-5:]:
+            for entry in turns[-STATUS_RECENT_TURNS:]:
                 try:
                     ts = parse_time(entry["at"]).strftime("%H:%M:%S")
                 except (KeyError, ValueError):
@@ -564,8 +595,24 @@ def run_view(session):
                 turn_num = entry.get("turn", "?")
                 note = entry.get("note", "")
                 print(f"  Turn {turn_num:>3} [{ts}] {note}")
-            if len(turns) > 5:
-                print(f"  ... {len(turns) - 5} earlier entries. Run /goal log to see all.")
+            if len(turns) > STATUS_RECENT_TURNS:
+                print(f"  ... {len(turns) - STATUS_RECENT_TURNS} earlier entries. Run /goal log to see all.")
+
+        # Requirements
+        reqs = state.get("requirements", [])
+        if reqs:
+            print()
+            print("Requirements:")
+            for req in reqs:
+                if not req.get("check"):
+                    tag = "MANUAL"
+                elif req.get("passed") is True:
+                    tag = "PASS"
+                elif req.get("passed") is False:
+                    tag = "FAIL"
+                else:
+                    tag = "pending"
+                print(f"  [{tag}] {req['id']}: {req['description']}")
 
         # Price source info
         script = pathlib.Path(__file__).name
@@ -647,6 +694,19 @@ def run_complete(session, evidence):
         raise SystemExit("Goal error: --evidence is required. State what you checked and the result.")
     if state["status"] != "active":
         raise SystemExit(f"Goal error: the goal is {state['status']}, not active.")
+    auto_reqs = [r for r in state.get("requirements", []) if r.get("check")]
+    if auto_reqs:
+        all_passed, failures = _check_requirements_for_complete(state)
+        if not all_passed:
+            write_state(session, state)
+            lines = [
+                "Goal error: completion blocked -- the following requirements failed:",
+                "",
+                *failures,
+                "",
+                "Fix the failures, then retry: goal.py complete --evidence '...'",
+            ]
+            raise SystemExit("\n".join(lines))
     at = now()
     state["usage"], state["by_model"] = read_usage(session, state)
     end_state(state, "complete", evidence.strip(), at)
@@ -655,6 +715,11 @@ def run_complete(session, evidence):
     cost = estimate_cost(state["by_model"], prices)
     print("Goal complete.")
     print(render_status(state, at, cost=cost))
+    reqs = state.get("requirements", [])
+    if reqs:
+        passed_auto = sum(1 for r in reqs if r.get("passed") is True)
+        manual = sum(1 for r in reqs if not r.get("check"))
+        print(f"Requirements: {passed_auto} auto-verified, {manual} manual, {len(reqs)} total")
 
 
 def run_log_entry(session, note):
@@ -667,9 +732,107 @@ def run_log_entry(session, note):
     state["turns"].append({
         "turn": state["continuations"],
         "at": now().isoformat(),
-        "note": (note or "").strip()[:200],
+        "note": (note or "").strip()[:LOG_NOTE_MAX],
     })
     write_state(session, state)
+
+
+def run_add_requirement(session, req_id, description, check):
+    state = require_state(session)
+    if state["status"] not in ("active", "paused"):
+        raise SystemExit(f"Goal error: the goal is {state['status']}. Requirements cannot be added.")
+    reqs = state.setdefault("requirements", [])
+    if any(r["id"] == req_id for r in reqs):
+        raise SystemExit(f"Goal error: requirement '{req_id}' already exists.")
+    reqs.append({
+        "id": req_id,
+        "description": description,
+        "check": check or None,
+        "result": None,
+        "evidence": None,
+        "passed": None,
+    })
+    write_state(session, state)
+    print(f"Requirement added: [{req_id}] {description}")
+    print(f"  Verification: {check if check else 'manual'}")
+
+
+def _run_requirement_check(req):
+    """Run one requirement's check command. Returns (passed, result_text)."""
+    if not req.get("check"):
+        return None, "manual"
+    timeout = load_config()["goals"]["requirement_check_timeout"]
+    try:
+        proc = subprocess.run(
+            req["check"],
+            shell=True,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        passed = proc.returncode == 0
+        output = (proc.stdout + proc.stderr).strip()
+        result = output[:REQUIREMENT_RESULT_MAX] if output else f"exit {proc.returncode}"
+        return passed, result
+    except subprocess.TimeoutExpired:
+        return False, f"timed out after {timeout}s"
+    except Exception as exc:
+        return False, str(exc)[:REQUIREMENT_EXCEPTION_MAX]
+
+
+def _check_requirements_for_complete(state):
+    """Run all auto-verifiable requirements. Returns (all_passed, failure_lines)."""
+    failures = []
+    for req in state.get("requirements", []):
+        if not req.get("check"):
+            continue
+        passed, result = _run_requirement_check(req)
+        req["result"] = result
+        req["passed"] = passed
+        if not passed:
+            first_line = result.split("\n")[0][:FAILURE_FIRST_LINE_MAX] if result else ""
+            failures.append(f"  [{req['id']}] {req['description']}: {first_line}")
+    return len(failures) == 0, failures
+
+
+def run_verify(session):
+    state = require_state(session)
+    reqs = state.get("requirements", [])
+    if not reqs:
+        print("No requirements defined for this goal.")
+        print("Add one: goal.py add-requirement --id REQ_ID --description 'desc' [--check 'command']")
+        print("ACTION: report")
+        return
+    fail_count = 0
+    auto_count = 0
+    for req in reqs:
+        passed, result = _run_requirement_check(req)
+        req["result"] = result
+        req["passed"] = passed
+        if passed is None:
+            tag = "MANUAL"
+        elif passed:
+            tag = "PASS"
+            auto_count += 1
+        else:
+            tag = "FAIL"
+            fail_count += 1
+            auto_count += 1
+        print(f"[{tag}] {req['id']}: {req['description']}")
+        if result and result != "manual":
+            print(f"       {result.split(chr(10))[0][:VERIFY_RESULT_LINE_MAX]}")
+    write_state(session, state)
+    print()
+    manual_count = sum(1 for r in reqs if not r.get("check"))
+    if fail_count:
+        print(f"{fail_count} requirement(s) failed.")
+        print("ACTION: work")
+    else:
+        if auto_count:
+            print(f"All {auto_count} automated requirement(s) passed.")
+        if manual_count:
+            print(f"{manual_count} requirement(s) require manual verification.")
+        print("ACTION: report")
 
 
 def run_log(session):
@@ -680,7 +843,7 @@ def run_log(session):
         print("ACTION: report")
         return
     obj = state["objective"]
-    obj_short = obj[:80] + "..." if len(obj) > 80 else obj
+    obj_short = obj[:LOG_OBJ_SHORT] + "..." if len(obj) > LOG_OBJ_SHORT else obj
     print(f"Goal: {obj_short}")
     print(f"Status: {state['status']} | {state['continuations']} turns")
     print()
@@ -717,8 +880,7 @@ def run_history():
         print("No goal history yet.")
         print("ACTION: report")
         return
-    # Newest first, up to 20
-    records = list(reversed(records[-20:]))
+    records = list(reversed(records[-HISTORY_LIMIT:]))
     header = f"{'#':<3} {'Status':<14} {'Turns':<6} {'Created':<13} Objective"
     print(header)
     print("-" * 75)
@@ -732,7 +894,7 @@ def run_history():
                 created = parse_time(rec["created_at"]).strftime("%m/%d %H:%M")
             except (ValueError, KeyError):
                 pass
-        obj_short = obj[:45] + "..." if len(obj) > 45 else obj
+        obj_short = obj[:HISTORY_OBJ_SHORT] + "..." if len(obj) > HISTORY_OBJ_SHORT else obj
         print(f"{i:<3} {status:<14} {turns:<6} {created:<13} {obj_short}")
     print("ACTION: report")
 
@@ -900,6 +1062,11 @@ def build_parser():
     prices.add_argument("--refresh", action="store_true", help="fetch latest prices before showing")
     prices.add_argument("--all", dest="all_models", action="store_true",
                         help="show all models, not just canonical names")
+    add_req = commands.add_parser("add-requirement", help="register a named requirement against the active goal")
+    add_req.add_argument("--id", dest="req_id", required=True)
+    add_req.add_argument("--description", required=True)
+    add_req.add_argument("--check", default="")
+    commands.add_parser("verify", help="run all auto-verifiable requirements and report pass/fail")
     return parser
 
 
@@ -929,6 +1096,10 @@ def main(argv=None):
         run_history()
     elif args.command == "prices":
         run_prices(refresh=args.refresh, all_models=args.all_models)
+    elif args.command == "add-requirement":
+        run_add_requirement(args.session, args.req_id, args.description, args.check)
+    elif args.command == "verify":
+        run_verify(args.session)
 
 
 if __name__ == "__main__":

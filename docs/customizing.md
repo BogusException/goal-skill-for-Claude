@@ -12,7 +12,8 @@ Create `.claude/goal-config.json` in your project root to override defaults. All
   "goals": {
     "max_goal_token_budget": 200000,
     "max_continuations": 100,
-    "max_cost_usd": null
+    "max_cost_usd": null,
+    "requirement_check_timeout": 60
   }
 }
 ```
