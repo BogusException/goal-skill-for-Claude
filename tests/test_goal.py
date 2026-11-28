@@ -342,5 +342,61 @@ class RequirementsTests(GoalTestCase):
         self.assertEqual(self.goal.read_state(SESSION)["status"], "complete")
 
 
+class ConstantsTests(GoalTestCase):
+    """All tuneable values must be module-level constants, not buried in functions."""
+
+    def test_module_constants_exist_and_are_positive_ints(self):
+        for name in (
+            "MAX_OBJECTIVE_CHARS",
+            "STALL_LIMIT",
+            "DEFAULT_MAX_CONTINUATIONS",
+            "PRICE_CACHE_STALE_DAYS",
+            "PRICE_FETCH_TIMEOUT",
+            "REQUIREMENT_CHECK_TIMEOUT",
+            "REQUIREMENT_RESULT_MAX",
+            "REQUIREMENT_EXCEPTION_MAX",
+            "LOG_NOTE_MAX",
+            "VERIFY_RESULT_LINE_MAX",
+            "HISTORY_LIMIT",
+            "STATUS_RECENT_TURNS",
+            "LOG_OBJ_SHORT",
+            "HISTORY_OBJ_SHORT",
+            "FAILURE_FIRST_LINE_MAX",
+        ):
+            with self.subTest(constant=name):
+                value = getattr(self.goal, name)
+                self.assertIsInstance(value, int, f"{name} must be int")
+                self.assertGreater(value, 0, f"{name} must be positive")
+
+    def test_requirement_check_timeout_in_default_config(self):
+        config = self.goal.load_config()
+        self.assertIn("requirement_check_timeout", config["goals"])
+        self.assertEqual(
+            config["goals"]["requirement_check_timeout"],
+            self.goal.REQUIREMENT_CHECK_TIMEOUT,
+        )
+
+    def test_requirement_check_timeout_overridable_via_goal_config(self):
+        (self.root / "proj" / ".claude").mkdir(exist_ok=True)
+        (self.root / "proj" / ".claude" / "goal-config.json").write_text(
+            json.dumps({"goals": {"requirement_check_timeout": 120}}), encoding="utf-8"
+        )
+        config = self.goal.load_config()
+        self.assertEqual(config["goals"]["requirement_check_timeout"], 120)
+
+    def test_log_note_truncated_to_constant(self):
+        self.set_goal()
+        long_note = "x" * (self.goal.LOG_NOTE_MAX + 50)
+        self.run_cli("log-entry", "--note", long_note)
+        state = self.goal.read_state(SESSION)
+        self.assertEqual(len(state["turns"][0]["note"]), self.goal.LOG_NOTE_MAX)
+
+    def test_history_obj_truncated_to_constant(self):
+        """HISTORY_OBJ_SHORT controls display only; objective stored in full."""
+        self.set_goal("x" * (self.goal.HISTORY_OBJ_SHORT + 20))
+        state = self.goal.read_state(SESSION)
+        self.assertGreater(len(state["objective"]), self.goal.HISTORY_OBJ_SHORT)
+
+
 if __name__ == "__main__":
     unittest.main()

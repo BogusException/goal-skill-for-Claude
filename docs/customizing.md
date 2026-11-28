@@ -23,6 +23,7 @@ Create `.claude/goal-config.json` in your project root to override defaults. All
 | `goals.max_goal_token_budget` | `null` (no limit) | Token budget per goal. Counts input + output + cache-creation tokens. When the budget runs out, Claude gets one wrap-up turn, then the goal pauses. Also settable via the `CLAUDE_GOAL_MAX_TOKEN_BUDGET` environment variable. |
 | `goals.max_continuations` | `100` | Maximum number of continuation turns before the goal auto-pauses. Raise this for very long tasks. |
 | `goals.max_cost_usd` | `null` (no limit) | Dollar cost cap. Checked after each turn using the local price cache. When reached, the goal pauses with status `budget_limited`. |
+| `goals.requirement_check_timeout` | `60` | Seconds before a requirement check command is killed and marked failed. Raise this for slow test suites or remote health checks. |
 
 ## Extension points
 

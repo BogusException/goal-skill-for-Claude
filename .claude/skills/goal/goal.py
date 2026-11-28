@@ -29,6 +29,17 @@ SLASH_BARE_COMMANDS = ("pause", "resume", "clear", "status", "log", "history", "
 USAGE_FIELDS = ("input", "output", "cache_creation", "cache_read")
 
 PRICE_CACHE_STALE_DAYS = 30
+PRICE_FETCH_TIMEOUT = 15
+REQUIREMENT_CHECK_TIMEOUT = 60
+REQUIREMENT_RESULT_MAX = 500
+REQUIREMENT_EXCEPTION_MAX = 200
+LOG_NOTE_MAX = 200
+VERIFY_RESULT_LINE_MAX = 100
+HISTORY_LIMIT = 20
+STATUS_RECENT_TURNS = 5
+LOG_OBJ_SHORT = 80
+HISTORY_OBJ_SHORT = 45
+FAILURE_FIRST_LINE_MAX = 80
 
 # Bundled fallback prices ($/1M tokens). Used when all network sources fail.
 # Update this table and BUNDLED_PRICES_DATE with each skill release.
@@ -51,6 +62,7 @@ DEFAULT_CONFIG = {
         "max_goal_token_budget": None,
         "max_continuations": DEFAULT_MAX_CONTINUATIONS,
         "max_cost_usd": None,
+        "requirement_check_timeout": REQUIREMENT_CHECK_TIMEOUT,
     },
 }
 
@@ -342,7 +354,7 @@ def fetch_and_save_prices(silent=False):
     errors = []
     for src in _PRICE_SOURCES:
         try:
-            with urllib.request.urlopen(src["url"], timeout=15) as resp:
+            with urllib.request.urlopen(src["url"], timeout=PRICE_FETCH_TIMEOUT) as resp:
                 raw = json.loads(resp.read().decode("utf-8"))
             models = src["parse"](raw)
             if not models:
@@ -575,7 +587,7 @@ def run_view(session):
         if turns:
             print()
             print("Recent activity:")
-            for entry in turns[-5:]:
+            for entry in turns[-STATUS_RECENT_TURNS:]:
                 try:
                     ts = parse_time(entry["at"]).strftime("%H:%M:%S")
                 except (KeyError, ValueError):
@@ -583,8 +595,8 @@ def run_view(session):
                 turn_num = entry.get("turn", "?")
                 note = entry.get("note", "")
                 print(f"  Turn {turn_num:>3} [{ts}] {note}")
-            if len(turns) > 5:
-                print(f"  ... {len(turns) - 5} earlier entries. Run /goal log to see all.")
+            if len(turns) > STATUS_RECENT_TURNS:
+                print(f"  ... {len(turns) - STATUS_RECENT_TURNS} earlier entries. Run /goal log to see all.")
 
         # Requirements
         reqs = state.get("requirements", [])
@@ -720,7 +732,7 @@ def run_log_entry(session, note):
     state["turns"].append({
         "turn": state["continuations"],
         "at": now().isoformat(),
-        "note": (note or "").strip()[:200],
+        "note": (note or "").strip()[:LOG_NOTE_MAX],
     })
     write_state(session, state)
 
@@ -749,22 +761,23 @@ def _run_requirement_check(req):
     """Run one requirement's check command. Returns (passed, result_text)."""
     if not req.get("check"):
         return None, "manual"
+    timeout = load_config()["goals"]["requirement_check_timeout"]
     try:
         proc = subprocess.run(
             req["check"],
             shell=True,
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=timeout,
         )
         passed = proc.returncode == 0
         output = (proc.stdout + proc.stderr).strip()
-        result = output[:500] if output else f"exit {proc.returncode}"
+        result = output[:REQUIREMENT_RESULT_MAX] if output else f"exit {proc.returncode}"
         return passed, result
     except subprocess.TimeoutExpired:
-        return False, "timed out after 60s"
+        return False, f"timed out after {timeout}s"
     except Exception as exc:
-        return False, str(exc)[:200]
+        return False, str(exc)[:REQUIREMENT_EXCEPTION_MAX]
 
 
 def _check_requirements_for_complete(state):
@@ -777,7 +790,7 @@ def _check_requirements_for_complete(state):
         req["result"] = result
         req["passed"] = passed
         if not passed:
-            first_line = result.split("\n")[0][:80] if result else ""
+            first_line = result.split("\n")[0][:FAILURE_FIRST_LINE_MAX] if result else ""
             failures.append(f"  [{req['id']}] {req['description']}: {first_line}")
     return len(failures) == 0, failures
 
@@ -807,7 +820,7 @@ def run_verify(session):
             auto_count += 1
         print(f"[{tag}] {req['id']}: {req['description']}")
         if result and result != "manual":
-            print(f"       {result.split(chr(10))[0][:100]}")
+            print(f"       {result.split(chr(10))[0][:VERIFY_RESULT_LINE_MAX]}")
     write_state(session, state)
     print()
     manual_count = sum(1 for r in reqs if not r.get("check"))
@@ -830,7 +843,7 @@ def run_log(session):
         print("ACTION: report")
         return
     obj = state["objective"]
-    obj_short = obj[:80] + "..." if len(obj) > 80 else obj
+    obj_short = obj[:LOG_OBJ_SHORT] + "..." if len(obj) > LOG_OBJ_SHORT else obj
     print(f"Goal: {obj_short}")
     print(f"Status: {state['status']} | {state['continuations']} turns")
     print()
@@ -867,8 +880,7 @@ def run_history():
         print("No goal history yet.")
         print("ACTION: report")
         return
-    # Newest first, up to 20
-    records = list(reversed(records[-20:]))
+    records = list(reversed(records[-HISTORY_LIMIT:]))
     header = f"{'#':<3} {'Status':<14} {'Turns':<6} {'Created':<13} Objective"
     print(header)
     print("-" * 75)
@@ -882,7 +894,7 @@ def run_history():
                 created = parse_time(rec["created_at"]).strftime("%m/%d %H:%M")
             except (ValueError, KeyError):
                 pass
-        obj_short = obj[:45] + "..." if len(obj) > 45 else obj
+        obj_short = obj[:HISTORY_OBJ_SHORT] + "..." if len(obj) > HISTORY_OBJ_SHORT else obj
         print(f"{i:<3} {status:<14} {turns:<6} {created:<13} {obj_short}")
     print("ACTION: report")
 
