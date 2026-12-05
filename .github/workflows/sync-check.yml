@@ -1,0 +1,18 @@
+name: Sync check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  copies-match:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Root goal.py matches skill copy
+        run: diff -u .claude/skills/goal/goal.py goal.py
+
+      - name: Root SKILL.md matches skill copy
+        run: diff -u .claude/skills/goal/SKILL.md SKILL.md

@@ -30,8 +30,7 @@
 
 ## Checklist
 
-- [ ] `.claude/skills/goal/goal.py` and the root `goal.py` are in sync
-- [ ] `.claude/skills/goal/SKILL.md` and the root `SKILL.md` are in sync
+- [ ] The "Sync check" workflow passes (root `goal.py` and `SKILL.md` match the `.claude/skills/goal/` copies)
 - [ ] `VERSION` in `goal.py` is bumped (patch for fixes, minor for new behavior)
 - [ ] `CHANGELOG.md` has a new `## [VERSION] - DATE` section
 - [ ] README and `docs/` match the new behavior
