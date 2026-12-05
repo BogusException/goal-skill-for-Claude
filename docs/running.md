@@ -23,6 +23,8 @@ The goal persists until Claude completes it, you pause it, or a limit is reached
 | View past goals | `/goal history` |
 | Check token prices | `/goal prices` |
 | Refresh price cache | `/goal prices --refresh` |
+| Verify requirements | `/goal verify` |
+| Add a requirement | `/goal add-requirement` |
 | Run tests | `source .venv/bin/activate && python3 -m unittest tests/test_goal.py -v` |
 | Cut a release | `./release.sh` |
 | Install the skill | `python install.py --scope project` or `--scope global` |

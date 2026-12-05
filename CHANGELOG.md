@@ -4,6 +4,21 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ---
 
+## [1.4.2] - 2026-11-27 — CRC32(goal.py) `F7889426`
+
+### Housekeeping
+
+- **Removed Codex artifacts.** `AGENTS.md` deleted; all Codex references removed from `CLAUDE.md`. This project is Claude Code-only.
+- **Magic numbers promoted to constants.** All hard-coded values in `goal.py` function bodies are now named module-level constants (`PRICE_FETCH_TIMEOUT`, `FAILURE_FIRST_LINE_MAX`, `VERIFY_RESULT_LINE_MAX`, `STATUS_RECENT_TURNS`, `LOG_OBJ_SHORT`, `HISTORY_LIMIT`, `HISTORY_OBJ_SHORT`).
+- **`requirement_check_timeout` added to `DEFAULT_CONFIG`.** Users can now override the 60-second requirement check timeout via `goal-config.json`. Documented in `docs/customizing.md`.
+- **Root `goal.py` and `SKILL.md` synced.** Convenience copies at the project root updated to match the canonical `.claude/skills/goal/` versions (v1.4.2).
+- **Stale token budget default corrected.** `docs/differences-from-chatgpt.md` previously claimed the default token budget was 200,000; it is `null` (no limit).
+- **Test count updated.** README now reflects 41 tests (was 36); five new `ConstantsTests` added this cycle.
+- **`docs/running.md` updated.** `verify` and `add-requirement` commands added to the common tasks table.
+- **5 new tests.** `ConstantsTests` suite verifies all module-level constants are present and have sensible values.
+
+---
+
 ## [1.4.1] - 2026-11-20 — CRC32(goal.py) `5F5E7C24`
 
 ### Documentation and housekeeping
